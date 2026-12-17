@@ -1,0 +1,22 @@
+-- ============================================================
+-- 阶段1 数据库变更：user 表加后台管理员账号密码字段 + 默认种子用户
+-- ============================================================
+use guoerbake;
+-- 1. user 表新增两个字段
+ALTER TABLE `user`
+  ADD COLUMN `username`     VARCHAR(32)  NULL COMMENT 'PC 后台登录用户名（admin 专用）',
+  ADD COLUMN `password_hash` VARCHAR(255) NULL COMMENT 'bcrypt 密码哈希';
+
+-- 2. username 加唯一索引
+ALTER TABLE `user`
+  ADD UNIQUE INDEX `ix_user_username` (`username`);
+
+-- 3. 插入默认 admin 用户（密码：123456，bcrypt hash 已预生成）
+--    openid 用固定值 'admin_pc_bootstrap' 避免和微信真实 openid 冲突
+--    如果之前已有 admin_pc_bootstrap 的记录会冲突，先查一下
+INSERT INTO `user`
+  (`openid`, `role`, `username`, `password_hash`, `nickname`, `is_merchant_whitelisted`)
+VALUES
+  ('admin_pc_bootstrap', 'admin', 'admin',
+   '$2b$12$hv9yeugV2/UbIIX6RZkPauMoqfMm0RStcliHj.Y7gU3jcvLQ14FRS',
+   '系统管理员', 0);

@@ -1,0 +1,503 @@
+-- ========================================================================
+-- 果儿食光智订管理系统 · MySQL 8.0 建表脚本
+-- 字符集：utf8mb4 排序规则 utf8mb4_unicode_ci
+-- 约束：金额 DECIMAL(10,2)、动态规格子表、订单 is_void 逻辑作废、
+--       取餐码数字唯一、图片只存 COS 路径、无 BLOB 二进制列
+-- ========================================================================
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+-- ========================================================================
+-- 1. user  用户（三端共用：buyer 普通买家 / merchant 店主 / admin 后台）
+-- ========================================================================
+CREATE TABLE `user` (
+  `id`                        INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `openid`                    VARCHAR(64)     NOT NULL                COMMENT '微信 openid（业务唯一）',
+  `unionid`                   VARCHAR(64)     DEFAULT NULL            COMMENT '微信 unionid',
+  `session_key`               VARCHAR(128)    DEFAULT NULL            COMMENT '微信会话 session_key',
+  `role`                      VARCHAR(16)     NOT NULL                COMMENT 'buyer / merchant / admin',
+  `nickname`                  VARCHAR(64)     DEFAULT NULL            COMMENT '昵称',
+  `avatar_url`                VARCHAR(255)    DEFAULT NULL            COMMENT 'COS 头像访问路径',
+  `phone`                     VARCHAR(20)     DEFAULT NULL            COMMENT '手机号',
+  `is_merchant_whitelisted`   TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '店主角色白名单开关',
+  `created_at`                DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`                DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`                TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_user_openid` (`openid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
+
+-- ========================================================================
+-- 2. address  用户收货地址簿
+-- ========================================================================
+CREATE TABLE `address` (
+  `id`              INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `user_id`         INT UNSIGNED    NOT NULL                COMMENT '关联 user.id',
+  `receiver_name`   VARCHAR(32)     NOT NULL                COMMENT '收件人',
+  `receiver_phone`  VARCHAR(20)     NOT NULL                COMMENT '收件人电话',
+  `province`        VARCHAR(32)     NOT NULL                COMMENT '省',
+  `city`            VARCHAR(32)     NOT NULL                COMMENT '市',
+  `district`        VARCHAR(32)     NOT NULL                COMMENT '区',
+  `detail`          VARCHAR(255)    NOT NULL                COMMENT '详细地址',
+  `is_default`      TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '是否默认地址',
+  `created_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`      TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_address_user` (`user_id`),
+  CONSTRAINT `fk_address_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收货地址簿';
+
+-- ========================================================================
+-- 3. customer_tag  客户标签（手动打标 + AI 自动生成，AI 标签可编辑可删除）
+-- ========================================================================
+CREATE TABLE `customer_tag` (
+  `id`          INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `user_id`     INT UNSIGNED    NOT NULL                COMMENT '关联 user.id',
+  `tag_name`    VARCHAR(32)     NOT NULL                COMMENT '标签名',
+  `tag_type`    VARCHAR(16)     NOT NULL DEFAULT 'manual' COMMENT 'manual 手动 / ai 自动',
+  `remark`      TEXT            DEFAULT NULL            COMMENT '备注',
+  `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`  TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_customer_tag_user` (`user_id`),
+  CONSTRAINT `fk_customer_tag_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='客户标签';
+
+-- ========================================================================
+-- 4. category  商品分类（后台拖拽排序，控制小程序展示顺序）
+-- ========================================================================
+CREATE TABLE `category` (
+  `id`          INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `name`        VARCHAR(64)     NOT NULL                COMMENT '分类名，如 生日蛋糕 / 节日限定',
+  `icon_url`    VARCHAR(255)    DEFAULT NULL            COMMENT 'COS 图标路径',
+  `sort_order`  INT             NOT NULL DEFAULT 0      COMMENT '越小越靠前',
+  `status`      TINYINT         NOT NULL DEFAULT 1      COMMENT '0 隐藏 / 1 显示',
+  `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`  TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='商品分类';
+
+-- ========================================================================
+-- 5. goods  商品主表
+-- ========================================================================
+CREATE TABLE `goods` (
+  `id`                        INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `category_id`               INT UNSIGNED    DEFAULT NULL            COMMENT '关联 category.id，可空（未分类）',
+  `title`                     VARCHAR(128)    NOT NULL                COMMENT '商品标题',
+  `main_image_url`            VARCHAR(255)    NOT NULL                COMMENT 'COS 主图路径',
+  `images`                    JSON            NOT NULL                COMMENT '轮播图 COS 路径数组',
+  `status`                    VARCHAR(16)     NOT NULL DEFAULT 'draft' COMMENT 'draft 草稿 / on_shelf 上架 / off_shelf 下架',
+  `goods_price`               DECIMAL(10,2)   DEFAULT NULL            COMMENT '无规格时的单售价（有规格时以 SKU 为准）',
+  `lead_hours`                INT             NOT NULL DEFAULT 24     COMMENT '制作提前时长（小时），预定必须晚于当前时间+lead_hours',
+  `available_dates`           JSON            NOT NULL COMMENT '可预定日期规则（weekdays / exclude / 指定日期等）',
+  `daily_limit_total`         INT             NOT NULL DEFAULT 0      COMMENT '单日款式总限购（0 不限）',
+  `daily_limit_per_user`      INT             NOT NULL DEFAULT 0      COMMENT '单用户单日限购（0 不限）',
+  `allergen_tags`             VARCHAR(255)    DEFAULT NULL            COMMENT '过敏原标签逗号分隔，如 芒果,坚果,蛋奶',
+  `detail_rich_text`          MEDIUMTEXT      DEFAULT NULL            COMMENT 'wangEditor 富文本详情',
+  `sort_order`                INT             NOT NULL DEFAULT 0      COMMENT '后台列表排序',
+  `sales_count`               INT             NOT NULL DEFAULT 0      COMMENT '销量（交易统计回写）',
+  `created_at`                DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`                DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`                TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_goods_category` (`category_id`),
+  KEY `ix_goods_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='商品主表';
+
+-- ========================================================================
+-- 6. goods_spec_dim  规格维度（每个商品独立维护，严禁全局写死 size/flavor）
+-- ========================================================================
+CREATE TABLE `goods_spec_dim` (
+  `id`          INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `goods_id`    INT UNSIGNED    NOT NULL                COMMENT '关联 goods.id，ON DELETE CASCADE',
+  `dim_name`    VARCHAR(32)     NOT NULL                COMMENT '维度名：尺寸 / 口味 / 夹心 / 甜度 …',
+  `sort_order`  INT             NOT NULL DEFAULT 0      COMMENT '越小越靠前',
+  `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`  TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_spec_dim_goods` (`goods_id`),
+  CONSTRAINT `fk_spec_dim_goods_id` FOREIGN KEY (`goods_id`) REFERENCES `goods` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='商品规格维度（子表，严禁全局写死 size/flavor）';
+
+-- ========================================================================
+-- 7. goods_spec_option  规格选项（某维度下的选项值）
+-- ========================================================================
+CREATE TABLE `goods_spec_option` (
+  `id`           INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `dim_id`       INT UNSIGNED    NOT NULL                COMMENT '关联 goods_spec_dim.id',
+  `option_name`  VARCHAR(32)     NOT NULL                COMMENT '选项值，如 6寸 / 巧克力夹心 / 半糖',
+  `sort_order`   INT             NOT NULL DEFAULT 0      COMMENT '越小越靠前',
+  `price_delta`  DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '相对基础价额外加减（元）',
+  `created_at`   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`   TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_spec_option_dim` (`dim_id`),
+  CONSTRAINT `fk_spec_option_dim_id` FOREIGN KEY (`dim_id`) REFERENCES `goods_spec_dim` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='规格选项值';
+
+-- ========================================================================
+-- 8. goods_sku  SKU 组合（根据 维度×选项 笛卡尔积自动生成）
+-- ========================================================================
+CREATE TABLE `goods_sku` (
+  `id`               INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `goods_id`         INT UNSIGNED    NOT NULL                COMMENT '关联 goods.id',
+  `spec_option_ids`  JSON            NOT NULL                COMMENT '选中的 option 主键数组，如 [dim1_optId, dim2_optId]',
+  `spec_name`        VARCHAR(128)    NOT NULL                COMMENT '组合展示名：6寸+巧克力夹心',
+  `sku_code`         VARCHAR(64)     DEFAULT NULL            COMMENT '商家内部 SKU 编码',
+  `sale_price`       DECIMAL(10,2)   NOT NULL                COMMENT '最终售价',
+  `stock`            INT             NOT NULL DEFAULT 0      COMMENT '预留库存（私房场景可存 0 表示不控库存）',
+  `status`           TINYINT         NOT NULL DEFAULT 1      COMMENT '0 下架 / 1 可售',
+  `created_at`       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`       TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_goods_sku_goods` (`goods_id`),
+  CONSTRAINT `fk_goods_sku_goods_id` FOREIGN KEY (`goods_id`) REFERENCES `goods` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='SKU 组合（笛卡尔积自动生成）';
+
+-- ========================================================================
+-- 9. combo  套餐主表（多商品组装，独立售价）
+-- ========================================================================
+CREATE TABLE `combo` (
+  `id`                   INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `title`                VARCHAR(128)    NOT NULL                COMMENT '套餐标题',
+  `main_image_url`       VARCHAR(255)    NOT NULL                COMMENT 'COS 主图',
+  `sale_price`           DECIMAL(10,2)   NOT NULL                COMMENT '套餐总价',
+  `lead_hours`           INT             NOT NULL DEFAULT 24     COMMENT '制作提前时长（小时）',
+  `daily_limit_total`    INT             NOT NULL DEFAULT 0      COMMENT '套餐单日限购（0 不限）',
+  `allergen_tags`        VARCHAR(255)    DEFAULT NULL            COMMENT '套餐过敏原标签',
+  `detail_rich_text`     MEDIUMTEXT      DEFAULT NULL            COMMENT '套餐富文本详情',
+  `status`               VARCHAR(16)     NOT NULL DEFAULT 'off_shelf' COMMENT 'draft / on_shelf / off_shelf',
+  `created_at`           DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`           DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`           TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='套餐主表';
+
+-- ========================================================================
+-- 10. combo_item  套餐明细（引用商品 SKU）
+-- ========================================================================
+CREATE TABLE `combo_item` (
+  `id`            INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `combo_id`      INT UNSIGNED    NOT NULL                COMMENT '关联 combo.id',
+  `goods_id`      INT UNSIGNED    NOT NULL                COMMENT '关联 goods.id',
+  `sku_id`        INT UNSIGNED    DEFAULT NULL            COMMENT '关联 goods_sku.id（可选）',
+  `quantity`      INT             NOT NULL DEFAULT 1      COMMENT '商品数量',
+  `created_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`    TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_combo_item_combo` (`combo_id`),
+  CONSTRAINT `fk_combo_item_combo_id` FOREIGN KEY (`combo_id`) REFERENCES `combo` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='套餐明细';
+
+-- ========================================================================
+-- 11. order  订单主表
+-- 状态机：pending_pay → pending_confirm → making → ready_for_pickup / delivering
+--        → delivered → completed；cancelled；aftersale
+-- ⚠️ 约束：is_void 业务作废（订单禁止物理删除）；金额全 DECIMAL(10,2)
+-- ========================================================================
+CREATE TABLE `order` (
+  `id`                 INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_no`           VARCHAR(32)     NOT NULL                COMMENT '商家可见订单号（业务唯一），如 O20261214123456',
+  `buyer_id`           INT UNSIGNED    NOT NULL                COMMENT '买家 user.id',
+  `merchant_id`        INT UNSIGNED    DEFAULT NULL            COMMENT '接单商家 user.id',
+  `delivery_type`      VARCHAR(16)     NOT NULL                COMMENT 'delivery 配送 / pickup 自提',
+  `status`             VARCHAR(24)     NOT NULL DEFAULT 'pending_pay' COMMENT '订单状态机（9 状态，后端统一管控）',
+  `reserve_date`       DATE            DEFAULT NULL            COMMENT '预定日期',
+  `reserve_time`       VARCHAR(16)     DEFAULT NULL            COMMENT '预定送达/取餐时间 HH:MM',
+  `goods_amount`       DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '商品小计（下单快照）',
+  `freight_amount`     DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '运费',
+  `discount_amount`    DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '优惠合计（优惠券/满减/储值/积分等）',
+  `deposit_amount`     DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '定金',
+  `final_amount`       DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '最终应付',
+  `receiver_name`      VARCHAR(32)     DEFAULT NULL            COMMENT '收件人（配送快照）',
+  `receiver_phone`     VARCHAR(20)     DEFAULT NULL            COMMENT '收件人电话（配送快照）',
+  `receiver_address`   VARCHAR(255)    DEFAULT NULL            COMMENT '完整收件地址（配送快照）',
+  `pickup_point`       VARCHAR(255)    DEFAULT NULL            COMMENT '自提点（自提）',
+  `remark`             TEXT            DEFAULT NULL            COMMENT '订单备注（祝福语/忌口/造型）',
+  `allergen_confirmed` TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '过敏风险二次确认勾选留痕（必加）',
+  `ai_tags`            JSON            DEFAULT NULL            COMMENT 'AI 解析的结构化标签（忌口/过敏/造型/时间，快照）',
+  `ai_tags_reviewed`   TINYINT(1)      NOT NULL DEFAULT 0      COMMENT 'AI 标签是否已由商家复核',
+  `paid_at`            DATETIME        DEFAULT NULL            COMMENT '支付成功时间',
+  `merchant_confirmed_at` DATETIME    DEFAULT NULL            COMMENT '商家确认接单时间',
+  `completed_at`       DATETIME        DEFAULT NULL            COMMENT '订单完成时间',
+  `cancelled_at`       DATETIME        DEFAULT NULL            COMMENT '取消时间',
+  `cancel_reason`      VARCHAR(255)    DEFAULT NULL            COMMENT '取消/拒单原因',
+  `idempotency_key`    VARCHAR(64)     DEFAULT NULL            COMMENT '下单幂等键',
+  `is_void`            TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '业务作废标记（订单禁止物理删除）',
+  `created_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '下单时间',
+  `updated_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`         TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记（is_void 已满足业务作废，此字段供通用软删复用）',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_order_no` (`order_no`),
+  KEY `ix_order_buyer`    (`buyer_id`),
+  KEY `ix_order_status`   (`status`),
+  KEY `ix_order_created`  (`created_at`),
+  CONSTRAINT `fk_order_buyer_id`     FOREIGN KEY (`buyer_id`)    REFERENCES `user` (`id`),
+  CONSTRAINT `fk_order_merchant_id`  FOREIGN KEY (`merchant_id`) REFERENCES `user` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='订单主表（逻辑作废 is_void）';
+
+-- ========================================================================
+-- 12. order_item  订单明细（下单当时快照，商品参数变更不影响历史订单）
+-- ========================================================================
+CREATE TABLE `order_item` (
+  `id`              INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_id`        INT UNSIGNED    NOT NULL                COMMENT '关联 order.id',
+  `goods_id`        INT UNSIGNED    NOT NULL                COMMENT '商品 goods.id（快照时关联）',
+  `sku_id`          INT UNSIGNED    DEFAULT NULL            COMMENT 'SKU goods_sku.id（无规格时 NULL）',
+  `goods_title`     VARCHAR(128)    NOT NULL                COMMENT '下单当时商品标题快照',
+  `spec_name`       VARCHAR(128)    DEFAULT NULL            COMMENT '下单当时规格名快照（如 6寸+巧克力夹心）',
+  `quantity`        INT             NOT NULL                COMMENT '数量',
+  `unit_price`      DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '下单当时单价快照',
+  `subtotal`        DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '小计',
+  `created_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`      TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_order_item_order` (`order_id`),
+  CONSTRAINT `fk_order_item_order_id` FOREIGN KEY (`order_id`) REFERENCES `order` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='订单明细（下单快照，参数变更不影响）';
+
+-- ========================================================================
+-- 13. payment  支付记录（微信支付回调验签后落库，幂等）
+-- ========================================================================
+CREATE TABLE `payment` (
+  `id`              INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_id`        INT UNSIGNED    NOT NULL                COMMENT '关联 order.id',
+  `transaction_id`  VARCHAR(64)     DEFAULT NULL            COMMENT '微信官方支付单号（有则回填）',
+  `mch_order_no`    VARCHAR(64)     NOT NULL                COMMENT '商户订单号（我方生成，传给微信）',
+  `payment_no`      VARCHAR(64)     NOT NULL                COMMENT '支付单号（我方支付系统内部唯一）',
+  `pay_type`        VARCHAR(16)     NOT NULL DEFAULT 'wechat' COMMENT '支付方式，目前仅 wechat',
+  `amount`          DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '本次支付金额',
+  `status`          VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending / success / failed / refunded',
+  `paid_at`         DATETIME        DEFAULT NULL            COMMENT '支付成功时间',
+  `raw_callback`    JSON            DEFAULT NULL            COMMENT '微信原始回调 JSON（备查）',
+  `created_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`      TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_payment_no`      (`payment_no`),
+  UNIQUE KEY `uq_mch_order_no`   (`mch_order_no`),
+  KEY `ix_payment_order` (`order_id`),
+  CONSTRAINT `fk_payment_order_id` FOREIGN KEY (`order_id`) REFERENCES `order` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='支付记录（双唯一约束保证幂等）';
+
+-- ========================================================================
+-- 14. refund_record  退款流水台账（全额 / 部分退款）
+-- ========================================================================
+CREATE TABLE `refund_record` (
+  `id`                    INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_id`              INT UNSIGNED    NOT NULL                COMMENT '关联 order.id',
+  `payment_id`            INT UNSIGNED    DEFAULT NULL            COMMENT '关联 payment.id（可选）',
+  `refund_type`           VARCHAR(16)     NOT NULL                COMMENT 'full 全额 / partial 部分',
+  `refund_no`             VARCHAR(64)     NOT NULL                COMMENT '我方退款单号（唯一，幂等）',
+  `refund_amount`         DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '本次退款金额',
+  `deposit_action`        VARCHAR(16)     DEFAULT NULL            COMMENT '定金处理：refund / keep / mark_not_refundable',
+  `deposit_amount`        DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '涉及定金的金额',
+  `status`                VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending / success / failed',
+  `reason`                VARCHAR(255)    DEFAULT NULL            COMMENT '买家申请原因 / 商家拒单原因',
+  `operator_id`           INT UNSIGNED    DEFAULT NULL            COMMENT '商家操作人 user.id',
+  `processed_at`          DATETIME        DEFAULT NULL            COMMENT '商家处理时间',
+  `out_refund_no`         VARCHAR(64)     DEFAULT NULL            COMMENT '微信退款单号（商户侧）',
+  `transaction_refund_id` VARCHAR(64)     DEFAULT NULL            COMMENT '微信退款流水号（官方）',
+  `raw_callback`          JSON            DEFAULT NULL            COMMENT '微信退款原始回调 JSON',
+  `created_at`            DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`            DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`            TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_refund_no` (`refund_no`),
+  KEY `ix_refund_order` (`order_id`),
+  CONSTRAINT `fk_refund_order_id`   FOREIGN KEY (`order_id`)   REFERENCES `order`   (`id`),
+  CONSTRAINT `fk_refund_payment_id` FOREIGN KEY (`payment_id`) REFERENCES `payment` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='退款流水台账（全额/部分退款）';
+
+-- ========================================================================
+-- 15. pickup_code  取餐码（自提订单专属）
+-- ⚠️ 无二维码扫码核销 —— 纯数字文本，仅商家手动输入核销
+-- 生成时机：支付成功 + 商家确认订单后；编号格式 1204-001
+-- ========================================================================
+CREATE TABLE `pickup_code` (
+  `id`              INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_id`        INT UNSIGNED    NOT NULL                COMMENT '关联 order.id',
+  `code_text`       VARCHAR(16)     NOT NULL                COMMENT '展示给买家的数字码，如 1204-001',
+  `pickup_date`     DATE            NOT NULL                COMMENT '取餐自然日（Redis 计数维度）',
+  `daily_seq`       INT             NOT NULL                COMMENT '当日序号 1..∞（Redis INCR 生成）',
+  `status`          VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending 待核销 / used 已核销 / expired 已失效',
+  `verified_at`     DATETIME        DEFAULT NULL            COMMENT '核销时间',
+  `verified_by`     INT UNSIGNED    DEFAULT NULL            COMMENT '核销操作人（商家 user.id）',
+  `is_invalidated`  TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '已取消订单取餐码标记失效',
+  `created_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`      TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_pickup_code_text`   (`code_text`),
+  UNIQUE KEY `uq_pickup_date_seq`    (`pickup_date`, `daily_seq`),
+  KEY `ix_pickup_order` (`order_id`),
+  CONSTRAINT `fk_pickup_order_id` FOREIGN KEY (`order_id`) REFERENCES `order` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='取餐码（自提订单专属，数字唯一，仅手动输入核销）';
+
+-- ========================================================================
+-- 16. coupon  优惠券模板
+-- ========================================================================
+CREATE TABLE `coupon` (
+  `id`            INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `name`          VARCHAR(64)     NOT NULL                COMMENT '优惠券名称',
+  `discount_type` VARCHAR(16)     NOT NULL                COMMENT 'fixed 固定金额 / percent 百分比',
+  `discount_value` DECIMAL(10,2)  NOT NULL DEFAULT 0.00    COMMENT '金额（元）或百分比整数',
+  `min_amount`    DECIMAL(10,2)   NOT NULL DEFAULT 0.00    COMMENT '使用门槛（满 X 元可用）',
+  `scope`         TINYINT         NOT NULL DEFAULT 0      COMMENT '0 全店通用 / 1 指定分类 / 2 指定商品',
+  `total_count`   INT             NOT NULL DEFAULT 0      COMMENT '发放总量（0 不限）',
+  `remain_count`  INT             NOT NULL DEFAULT 0      COMMENT '剩余可发数量',
+  `valid_from`    DATETIME        DEFAULT NULL            COMMENT '生效起始',
+  `valid_to`      DATETIME        DEFAULT NULL            COMMENT '生效截止',
+  `status`        TINYINT         NOT NULL DEFAULT 1      COMMENT '0 停用 / 1 启用',
+  `remark`        TEXT            DEFAULT NULL            COMMENT '备注',
+  `created_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`    TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='优惠券模板';
+
+-- ========================================================================
+-- 17. user_coupon  已发放优惠券实例
+-- ========================================================================
+CREATE TABLE `user_coupon` (
+  `id`          INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `user_id`     INT UNSIGNED    NOT NULL                COMMENT '关联 user.id',
+  `coupon_id`   INT UNSIGNED    NOT NULL                COMMENT '关联 coupon.id',
+  `status`      TINYINT         NOT NULL DEFAULT 0      COMMENT '0 未使用 / 1 已使用 / 2 已过期',
+  `used_at`     DATETIME        DEFAULT NULL            COMMENT '使用时间',
+  `used_order_id` INT UNSIGNED  DEFAULT NULL            COMMENT '关联订单（使用时回填）',
+  `valid_from`  DATETIME        NOT NULL                COMMENT '实例级生效起始',
+  `valid_to`    DATETIME        NOT NULL                COMMENT '实例级生效截止',
+  `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`  TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_user_coupon_user` (`user_id`),
+  CONSTRAINT `fk_user_coupon_user_id`   FOREIGN KEY (`user_id`)     REFERENCES `user`   (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_user_coupon_coupon_id` FOREIGN KEY (`coupon_id`)   REFERENCES `coupon` (`id`),
+  CONSTRAINT `fk_user_coupon_order_id`  FOREIGN KEY (`used_order_id`) REFERENCES `order` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户优惠券实例';
+
+-- ========================================================================
+-- 18. shop_config  店铺配置（单行表，id 固定 1，service 层保证 upsert）
+-- ========================================================================
+CREATE TABLE `shop_config` (
+  `id`                      INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键（实际只有 1 行）',
+  `shop_name`               VARCHAR(64)     NOT NULL                COMMENT '店铺名称',
+  `business_hours`          JSON            NOT NULL                COMMENT '营业时间（按周几配置）',
+  `order_cutoff_time`       VARCHAR(8)      NOT NULL DEFAULT '18:00' COMMENT '接单截止时间 HH:MM',
+  `delivery_rules`          JSON            NOT NULL COMMENT '配送范围 & 运费规则（mode / radius_km / base_fee / free_threshold 等）',
+  `pickup_points`           JSON            NOT NULL                COMMENT '自提点数组（多自提点时切换）',
+  `order_timeout_seconds`   INT             NOT NULL DEFAULT 900    COMMENT '待支付订单超时时长（秒）',
+  `announcement_rich_text`  MEDIUMTEXT      DEFAULT NULL            COMMENT '富文本店铺公告（首页展示）',
+  `deposit_enabled`         TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '定金开关',
+  `deposit_ratio`           DECIMAL(4,3)   NOT NULL DEFAULT 0.300  COMMENT '定金比例（0-1）',
+  `created_at`              DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`              DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`              TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='店铺基础配置（单行表）';
+
+-- ========================================================================
+-- 19. agreement  协议 / 政策页面（四类固定 key，可被 RAG 知识库引用）
+-- ========================================================================
+CREATE TABLE `agreement` (
+  `id`                 INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `agreement_key`      VARCHAR(32)     NOT NULL                COMMENT 'terms_of_service / privacy_policy / refund_policy / allergen_warning',
+  `title`              VARCHAR(64)     NOT NULL                COMMENT '标题',
+  `content_rich_text`  MEDIUMTEXT      NOT NULL                COMMENT '富文本正文',
+  `version`            INT             NOT NULL DEFAULT 1      COMMENT '版本号（迭代留痕）',
+  `created_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`         TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_agreement_key` (`agreement_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='协议/政策页面（四类固定 key）';
+
+-- ========================================================================
+-- 20. ai_doc  知识库文档元信息（Milvus 存切片，MySQL 存文档头）
+-- ========================================================================
+CREATE TABLE `ai_doc` (
+  `id`             INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `doc_id`         VARCHAR(64)     NOT NULL                COMMENT 'Milvus knowledge_chunk.doc_id 对应值（业务唯一）',
+  `title`          VARCHAR(128)    NOT NULL                COMMENT '文档标题',
+  `source`         VARCHAR(16)     NOT NULL                COMMENT 'upload 后台上传 / system 系统预置 / api 外部导入',
+  `source_path`    VARCHAR(255)    DEFAULT NULL            COMMENT '原始文件 COS 路径（可选）',
+  `doc_type`       VARCHAR(16)     NOT NULL                COMMENT 'docx / md / txt / pdf / image / manual（手动粘贴）',
+  `vector_status`  VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending / parsing / indexed / failed',
+  `error_msg`      TEXT            DEFAULT NULL            COMMENT '解析/向量化失败原因',
+  `chunk_count`    INT             NOT NULL DEFAULT 0      COMMENT '已入库切片数',
+  `enabled`        TINYINT(1)      NOT NULL DEFAULT 1      COMMENT 'RAG 检索是否启用（禁用即不召回）',
+  `created_at`     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`     TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_ai_doc_doc_id` (`doc_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 知识库文档元信息（切片在 Milvus）';
+
+-- ========================================================================
+-- 21. ai_session  AI 会话（买家 AI 客服入口产生）
+-- ========================================================================
+CREATE TABLE `ai_session` (
+  `id`                 INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `user_id`            INT UNSIGNED    DEFAULT NULL            COMMENT '关联 user.id（匿名会话时为 NULL）',
+  `session_id`         VARCHAR(64)     NOT NULL                COMMENT '前端会话定位稳定 ID（业务唯一）',
+  `title`              VARCHAR(128)    DEFAULT NULL            COMMENT '会话标题（首问自动生成或手动命名）',
+  `status`             TINYINT         NOT NULL DEFAULT 1      COMMENT '1 进行中 / 0 已结束 / 2 已转人工',
+  `last_message_at`    DATETIME        DEFAULT NULL            COMMENT '最后一条消息时间',
+  `created_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`         TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_ai_session_session_id` (`session_id`),
+  KEY `ix_ai_session_user` (`user_id`),
+  CONSTRAINT `fk_ai_session_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 会话';
+
+-- ========================================================================
+-- 22. ai_message  AI 会话消息历史
+-- ========================================================================
+CREATE TABLE `ai_message` (
+  `id`                    INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `session_id`            INT UNSIGNED    NOT NULL                COMMENT '关联 ai_session.id',
+  `role`                  VARCHAR(16)     NOT NULL                COMMENT 'user / assistant / system',
+  `content`               MEDIUMTEXT      NOT NULL                COMMENT '消息文本',
+  `attachments`           JSON            NOT NULL                COMMENT '图片附件 COS 路径数组',
+  `referenced_doc_ids`    JSON            NOT NULL                COMMENT 'RAG 命中的 ai_doc.id 数组（溯源用）',
+  `risk_tags`             JSON            NOT NULL                COMMENT '高危标签（[{"word":"芒果","level":"high"}]）',
+  `handoff_requested`     TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '是否触发转人工（高危命中或用户主动）',
+  `created_at`            DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`            DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`            TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  KEY `ix_ai_message_session` (`session_id`),
+  CONSTRAINT `fk_ai_message_session_id` FOREIGN KEY (`session_id`) REFERENCES `ai_session` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 会话消息历史';
+
+-- ========================================================================
+-- 23. sensitive_word  高危过敏词库（订单备注解析 Agent 用）
+-- ========================================================================
+CREATE TABLE `sensitive_word` (
+  `id`          INT UNSIGNED    NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `word`        VARCHAR(32)     NOT NULL                COMMENT '关键词，如 芒果 / 坚果 / 花生',
+  `category`    VARCHAR(16)     NOT NULL DEFAULT 'allergen' COMMENT 'allergen 过敏 / spicy 口味 / urgency 加急 / complaint 投诉',
+  `level`       VARCHAR(8)      NOT NULL DEFAULT 'medium' COMMENT 'high / medium / low（分级决定是否自动转人工）',
+  `enabled`     TINYINT(1)      NOT NULL DEFAULT 1      COMMENT '是否启用',
+  `remark`      VARCHAR(255)    DEFAULT NULL            COMMENT '备注',
+  `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `is_deleted`  TINYINT(1)      NOT NULL DEFAULT 0      COMMENT '通用逻辑删除标记',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_sensitive_word_word` (`word`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='高危过敏词库';
+
+SET FOREIGN_KEY_CHECKS = 1;

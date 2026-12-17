@@ -1,0 +1,80 @@
+# ============================================================
+# 果儿食光智订管理系统 —— 业务后端 + AI 模块（单份）
+# 路径：backend/
+# Python：3.11+
+# ============================================================
+# ---------- Web 框架 ----------
+fastapi~=0.115                 # Web 框架（业务 + AI 共用）
+uvicorn[standard]~=0.30        # ASGI 服务器
+pydantic~=2.9                  # 数据校验（v2）
+pydantic-settings~=2.5         # 配置管理（从 .env 读取）
+python-multipart~=0.0.9        # 文件上传解析（业务商品图 + AI 知识库文档上传）
+
+# ---------- 数据库 & ORM ----------
+SQLAlchemy~=2.0                # 异步 ORM
+asyncmy~=0.2.9                 # MySQL 异步驱动（业务运行期）
+pymysql~=1.1                   # MySQL 同步驱动（alembic 迁移必需，asyncmy 不被 alembic 支持）
+alembic~=1.13                  # 数据库迁移
+
+# ---------- 缓存 ----------
+redis~=5.0                     # JWT 登录态 / 取餐码序号 / 幂等锁 / 订单超时 ZSet / AI 会话短期上下文
+
+# ---------- 认证 & 安全 ----------
+pyjwt~=2.9                     # JWT 签发 & 验签
+passlib[bcrypt]~=1.7           # bcrypt 密码哈希
+
+# ---------- HTTP 客户端 ----------
+httpx~=0.27                    # 调用微信接口 + 调用第三方大模型 API
+
+# ---------- 微信支付 V3 签名 ----------
+cryptography>=43,<52               # SHA256‑RSA2048 签名 + AES‑GCM 回调解密
+
+# ---------- 文件 & 图片 ----------
+pillow~=10.4                   # 图片真实格式校验
+openpyxl~=3.1                  # 服务端订单导出 Excel
+
+# ---------- 日志 & 定时 ----------
+loguru~=0.7                    # 日志
+APScheduler~=3.10              # 定时任务（订单超时 / AI 日报）
+
+# ---------- 腾讯云 COS ----------
+cos-python-sdk-v5~=1.9        # 对象存储（图片、附件文档，数据库仅存访问路径）
+
+# ---------- LangChain 全家桶（AI 模块） ----------
+langchain~=0.3                 # 顶层入口
+langchain-core~=0.3            # 核心抽象（LCEL / Runnable / Messages）
+langchain-community~=0.3       # 社区集成（工具调用 / 文档加载器）
+langchain-text-splitters~=0.3  # 文本切分（RecursiveCharacterTextSplitter 等）
+langchain-milvus~=0.1          # Milvus 向量库集成（RAG 知识库检索）
+langgraph~=0.2                 # 多步 Agent 工作流编排
+langgraph-checkpoint~=3.0      # LangGraph checkpointer 持久会话（修复RCE漏洞）
+# langgraph-checkpoint-sqlite~=3.0   # 二期打开，sqlite持久会话
+
+# ---------- 调试辅助 ----------
+rich~=13.9
+
+# ---------- Milvus 向量库 ----------
+# Milvus Lite 本地文件模式（MVP 推荐，无需 Docker）：
+#   milvus‑lite 独立包（不是 pymilvus extras，必须单独安装）
+#   pymilvus 2.5+ 的 connections.MilvusClient / connections.connect 自动加载 milvus_lite
+# 注意：lite 模式不支持多 worker 并发，保持单 worker 运行；
+#       多 worker 请改为 MILVUS_MODE=standalone + Docker Milvus Standalone
+pymilvus>=2.5,<3.0
+milvus-lite>=3.0
+
+# ---------- 文档解析（AI 知识库上传） ----------
+pypdf~=5.0                     # PDF 解析
+python-docx~=1.1               # Word 文档解析
+markdown~=3.7                  # Markdown 文档解析
+beautifulsoup4~=4.12           # HTML 解析（辅助清洗）
+
+# ---------- 其他 ----------
+email-validator~=2.2            # Pydantic 邮箱校验依赖
+python-dateutil~=2.9           # 日期时间处理
+
+# ---------- 可选：LangSmith 调试 ----------
+# langsmith~=0.1              # LangSmith 平台追踪（.env 设 LANGSMITH_API_KEY 启用）
+
+# ---------- 可选：Embedding 模型 ----------
+# 按需选择 langchain 内置 provider，例如：
+# langchain-openai / langchain-huggingface / langchain-voyageai
